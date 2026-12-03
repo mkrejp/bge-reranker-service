@@ -4,16 +4,7 @@ ARG MODEL_REPO="onnx-community/bge-reranker-v2-m3-ONNX"
 ARG MODEL_FILE="onnx/model_int8.onnx"
 
 RUN pip install --no-cache-dir huggingface_hub==0.27.1 && \
-    python -c "
-import os, shutil
-from huggingface_hub import hf_hub_download
-
-os.makedirs('/model', exist_ok=True)
-model_path = hf_hub_download(repo_id='${MODEL_REPO}', filename='${MODEL_FILE}')
-tok_path = hf_hub_download(repo_id='${MODEL_REPO}', filename='tokenizer.json')
-shutil.copy(model_path, '/model/model_int8.onnx')
-shutil.copy(tok_path, '/model/tokenizer.json')
-"
+    python -c "import os, shutil; from huggingface_hub import hf_hub_download; os.makedirs('/model', exist_ok=True); model_path = hf_hub_download(repo_id='${MODEL_REPO}', filename='${MODEL_FILE}'); tok_path = hf_hub_download(repo_id='${MODEL_REPO}', filename='tokenizer.json'); shutil.copy(model_path, '/model/model_int8.onnx'); shutil.copy(tok_path, '/model/tokenizer.json')"
 
 FROM python:3.11-slim AS runtime
 
