@@ -1,0 +1,12 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+startCommand = "sh -c 'exec uvicorn app:app --host :: --port ${PORT:-8080} --workers ${UVICORN_WORKERS:-1} --no-access-log'"
+healthcheckPath = "/health"
+healthcheckTimeout = 60
+sleepApplication = true
+numReplicas = 1
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
