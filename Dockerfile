@@ -27,8 +27,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --from=model-fetcher /model /app/model
-COPY app.py .
+COPY app.py run.py .
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "exec uvicorn app:app --host :: --port ${PORT:-8080} --workers ${UVICORN_WORKERS:-1} --no-access-log"]
+CMD ["python", "run.py"]
