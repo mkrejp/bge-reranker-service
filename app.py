@@ -1,4 +1,5 @@
 import os
+import threading
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
@@ -9,16 +10,23 @@ from pydantic import BaseModel, Field
 from tokenizers import Tokenizer
 
 MODEL_DIR = os.getenv("MODEL_DIR", "/app/model")
-MODEL_PATH = os.path.join(MODEL_DIR, "model_int8.onnx")
+# Graph pre-optimized at build time (see optimize_model.py); falls back to the raw model.
+OPTIMIZED_MODEL_PATH = os.path.join(MODEL_DIR, "model_int8_opt.onnx")
+RAW_MODEL_PATH = os.path.join(MODEL_DIR, "model_int8.onnx")
 TOKENIZER_PATH = os.path.join(MODEL_DIR, "tokenizer.json")
 
 MAX_LENGTH = int(os.getenv("MAX_LENGTH", "512"))
 BATCH_SIZE = int(os.getenv("BATCH_SIZE", "8"))
 INTRA_THREADS = int(os.getenv("OMP_NUM_THREADS", "2"))
+PAD_ID = 1  # XLM-RoBERTa <pad>
 
 session: Optional[ort.InferenceSession] = None
 tokenizer: Optional[Tokenizer] = None
 input_names: set[str] = set()
+
+# One inference at a time: concurrent session.run calls on 2 vCPUs oversubscribe
+# the cores (each run uses INTRA_THREADS) and multiply peak memory.
+_inference_lock = threading.Lock()
 
 
 def _load_model() -> None:
@@ -28,12 +36,19 @@ def _load_model() -> None:
     opts.intra_op_num_threads = INTRA_THREADS
     opts.inter_op_num_threads = 1
     opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.enable_mem_pattern = True
     opts.enable_cpu_mem_arena = True
 
+    if os.path.exists(OPTIMIZED_MODEL_PATH):
+        model_path = OPTIMIZED_MODEL_PATH
+        # Extended fusions are already baked in; only cheap passes remain at load.
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
+    else:
+        model_path = RAW_MODEL_PATH
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
     session = ort.InferenceSession(
-        MODEL_PATH,
+        model_path,
         sess_options=opts,
         providers=["CPUExecutionProvider"],
     )
@@ -41,7 +56,8 @@ def _load_model() -> None:
 
     tok = Tokenizer.from_file(TOKENIZER_PATH)
     tok.enable_truncation(max_length=MAX_LENGTH)
-    tok.enable_padding(pad_id=1, pad_token="<pad>")
+    # Padding is done per length-sorted batch in _score_pairs.
+    tok.no_padding()
     tokenizer = tok
 
 
@@ -75,24 +91,33 @@ def _sigmoid(x: np.ndarray) -> np.ndarray:
 
 def _score_pairs(query: str, documents: List[str]) -> np.ndarray:
     assert session is not None and tokenizer is not None
-    all_logits: List[np.ndarray] = []
 
-    for start in range(0, len(documents), BATCH_SIZE):
-        chunk = documents[start : start + BATCH_SIZE]
-        encodings = tokenizer.encode_batch([(query, doc) for doc in chunk])
+    encodings = tokenizer.encode_batch([(query, doc) for doc in documents])
+    lengths = np.fromiter((len(e.ids) for e in encodings), dtype=np.int64, count=len(encodings))
+    # Group similar lengths so each batch pads only to its own max.
+    order = np.argsort(lengths, kind="stable")
+    logits_out = np.empty(len(documents), dtype=np.float32)
 
-        input_ids = np.array([e.ids for e in encodings], dtype=np.int64)
-        attention_mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
+    for start in range(0, len(order), BATCH_SIZE):
+        idx = order[start : start + BATCH_SIZE]
+        width = int(lengths[idx].max())
+
+        input_ids = np.full((len(idx), width), PAD_ID, dtype=np.int64)
+        attention_mask = np.zeros((len(idx), width), dtype=np.int64)
+        for row, i in enumerate(idx):
+            ids = encodings[i].ids
+            input_ids[row, : len(ids)] = ids
+            attention_mask[row, : len(ids)] = 1
 
         feed = {"input_ids": input_ids, "attention_mask": attention_mask}
         if "token_type_ids" in input_names:
-            feed["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
+            feed["token_type_ids"] = np.zeros_like(input_ids)
 
         logits = session.run(None, feed)[0]
-        logits = np.squeeze(logits, axis=-1) if logits.ndim > 1 else logits
-        all_logits.append(logits.astype(np.float32))
+        logits = logits.reshape(len(idx), -1)[:, 0]
+        logits_out[idx] = logits.astype(np.float32)
 
-    return _sigmoid(np.concatenate(all_logits))
+    return _sigmoid(logits_out)
 
 
 @app.get("/health")
@@ -107,8 +132,10 @@ def rerank(req: RerankRequest):
     if session is None or tokenizer is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
-    scores = _score_pairs(req.query, req.documents)
-    order = np.argsort(-scores)
+    with _inference_lock:
+        scores = _score_pairs(req.query, req.documents)
+
+    order = np.argsort(-scores, kind="stable")
     limit = min(req.top_n, len(req.documents)) if req.top_n else len(req.documents)
 
     return RerankResponse(
