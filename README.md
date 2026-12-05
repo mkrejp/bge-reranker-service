@@ -2,19 +2,27 @@
 
 Private INT8 ONNX microservice for [`BAAI/bge-reranker-v2-m3`](https://huggingface.co/BAAI/bge-reranker-v2-m3), deployed in Railway project `geo-servus` with a **4 GB RAM** cap and **App Sleeping** (scale-to-zero).
 
-The Docker image bakes [`onnx-community/bge-reranker-v2-m3-ONNX`](https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX) (`onnx/model_int8.onnx`, ~571 MB) at build time. Runtime stays offline (`HF_HUB_OFFLINE=1`) so Railway wake-ups do not hit Hugging Face.
+The Docker image bakes [`onnx-community/bge-reranker-v2-m3-ONNX`](https://huggingface.co/onnx-community/bge-reranker-v2-m3-ONNX) (`onnx/model_int8.onnx`, ~571 MB) at build time and pre-optimizes the ONNX graph (`optimize_model.py`, saved as `model_int8_opt.onnx`), so wake-ups skip graph fusion. Runtime stays offline (`HF_HUB_OFFLINE=1`) so Railway wake-ups do not hit Hugging Face.
 
 ## Endpoints
 
 - `GET /health` — returns `{"status":"ok"}` once the ONNX session and tokenizer are loaded; otherwise HTTP 503.
 - `POST /rerank` — body `{ "query": string, "documents": string[], "top_n": number }` (`top_n` optional). Returns sorted `results` with `index` and `relevance_score` (sigmoid of the model logit).
 
+## Performance notes
+
+- Documents are tokenized once, sorted by token length and batched (`BATCH_SIZE`, default 8), so each batch pads only to its own longest pair. Scores are returned in the original order.
+- Inference is serialized with a lock: concurrent requests queue instead of oversubscribing the 2 vCPUs.
+- `MAX_LENGTH` (default 512) caps query+document tokens. Lower values (384/256) are much faster if your chunks are short; check relevance before changing it.
+- `bench.py` measures p50/p95 latency and throughput against a running instance:
+  `python bench.py --url http://localhost:8080 --docs 32 --requests 20 --concurrency 4`
+
 ## Railway
 
 - Private URL (same project/environment only, no public domain): `http://bge-reranker.railway.internal:8080`
 - Limits: **2 vCPU / 4 GB RAM**, region `europe-west4`
 - `sleepApplication = true` (Serverless / App Sleeping)
-- `UVICORN_WORKERS=1`, `OMP_NUM_THREADS=2`
+- Started by `run.py` (Dockerfile `CMD`, single uvicorn worker on a dual-stack `::` socket); `OMP_NUM_THREADS=2`
 - Healthcheck: `/health` (timeout 60s, to cover model load on wake)
 
 The first request after sleep may get a short `502`/`503` while the container wakes. Retry with backoff.
