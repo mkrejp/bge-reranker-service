@@ -23,11 +23,13 @@ WORDS = (
 
 
 def make_doc(rng: random.Random) -> str:
+    """Return a synthetic document of random length."""
     n = rng.choice([15, 40, 120, 300])  # words, roughly 1.3 tokens each
     return " ".join(rng.choice(WORDS) for _ in range(n))
 
 
 def one_request(url: str, payload: bytes, timeout: float) -> float:
+    """POST one /rerank request and return its latency in seconds; HTTP errors raise."""
     req = urllib.request.Request(
         f"{url}/rerank", data=payload, headers={"Content-Type": "application/json"}
     )
@@ -38,6 +40,7 @@ def one_request(url: str, payload: bytes, timeout: float) -> float:
 
 
 def main() -> None:
+    """Run warmup and timed requests, then print latency and throughput."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://localhost:8080")
     ap.add_argument("--docs", type=int, default=32, help="documents per request")

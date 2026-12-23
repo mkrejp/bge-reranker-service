@@ -10,6 +10,7 @@ import onnxruntime as ort
 
 
 def main(src: str, dst: str) -> None:
+    """Write an ORT-optimized copy of model `src` to `dst`."""
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
     opts.optimized_model_filepath = dst

@@ -1,3 +1,4 @@
+"""Reranking HTTP service: scores query/document pairs with INT8 BGE reranker on ONNX Runtime."""
 import os
 import threading
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ _inference_lock = threading.Lock()
 
 
 def _load_model() -> None:
+    """Load the ONNX session and tokenizer into module globals."""
     global session, tokenizer, input_names
 
     opts = ort.SessionOptions()
@@ -63,6 +65,7 @@ def _load_model() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    """Load the model once before the app serves requests."""
     _load_model()
     yield
 
@@ -71,17 +74,23 @@ app = FastAPI(title="bge-reranker-v2-m3-int8", lifespan=lifespan)
 
 
 class RerankRequest(BaseModel):
+    """Query, 1-256 documents and an optional result limit."""
+
     query: str = Field(..., min_length=1)
     documents: List[str] = Field(..., min_length=1, max_length=256)
     top_n: Optional[int] = Field(default=None, ge=1)
 
 
 class RerankItem(BaseModel):
+    """Score of one document, identified by its input index."""
+
     index: int
     relevance_score: float
 
 
 class RerankResponse(BaseModel):
+    """Results sorted by descending relevance."""
+
     results: List[RerankItem]
 
 
@@ -122,6 +131,7 @@ def _score_pairs(query: str, documents: List[str]) -> np.ndarray:
 
 @app.get("/health")
 def health():
+    """Return ok once the model is loaded; 503 otherwise."""
     if session is None or tokenizer is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
     return {"status": "ok"}
@@ -129,6 +139,10 @@ def health():
 
 @app.post("/rerank", response_model=RerankResponse)
 def rerank(req: RerankRequest):
+    """Score documents against the query and return the top_n, best first.
+
+    Raises HTTP 503 while the model is not loaded; invalid bodies get 422.
+    """
     if session is None or tokenizer is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
