@@ -1,3 +1,4 @@
+"""Entry point: serves app:app on a dual-stack socket for Railway."""
 import os
 import socket
 
